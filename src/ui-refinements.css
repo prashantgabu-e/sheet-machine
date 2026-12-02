@@ -376,6 +376,10 @@
 }
 
 @media (max-width: 680px) {
+  .page { padding-top: .75rem; }
+  .destination-chips { gap: 6px; padding: 4px; }
+  .destination-chips .chip { min-height: 36px; padding: .3rem .55rem; }
+
   .form-footer {
     position: relative;
     right: auto;
@@ -451,3 +455,38 @@
     height: 34px;
   }
 }
+.people-field .search-select__control {
+  height: auto !important;
+  min-height: 46px !important;
+}
+
+.people-field .search-select__value-container {
+  height: auto !important;
+  max-height: none !important;
+  min-height: 44px !important;
+  padding: 6px 10px !important;
+  gap: 4px;
+  align-content: center;
+}
+
+.people-field .search-select__multi-value { margin: 0 !important; }
+.people-field .search-select__input-container { flex: 1 1 2px; min-width: 2px; }
+.people-field .search-select__input-container input {
+  height: auto !important;
+  min-height: 20px;
+  padding: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+.people-field .search-select__indicators { align-self: flex-start; flex-shrink: 0; }
+
+[data-theme=dark] .choice-chip.active { color: #f2efff; }
+[data-theme=dark] .choice-chip.status.option-completed.active { color: #baf3d5; }
+[data-theme=dark] .choice-chip.status.option-completed.active .choice-active-pill {
+  border-color: #58bd8d;
+  background: #173e35;
+}
+[data-theme=dark] .search-select__group-heading { color: #aabbd4; }
+[data-theme=dark] .search-select__option mark { background: #51478b; color: #fff; }
+[data-theme=dark] .field-error { color: #ffabb8; }
