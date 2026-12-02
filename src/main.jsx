@@ -18,6 +18,10 @@ const endpoint = import.meta.env.VITE_APPS_SCRIPT_URL;
 const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 const AUTH_STORAGE_KEY = 'sheet-machine-google-identity';
 const AUTO_LOGIN_DISABLED_KEY = 'sheet-machine-auto-login-disabled';
+const draftKey = (formId) => `sheet-machine-draft-${formId}`;
+function readDraft(form) {
+  try { return JSON.parse(localStorage.getItem(draftKey(form.id))) || {}; } catch { return {}; }
+}
 const spring = { type: 'spring', stiffness: 420, damping: 30 };
 const selectStyles = { menuPortal: (base) => ({ ...base, zIndex: 40 }) };
 const localToday = () => {
@@ -76,7 +80,7 @@ function App() {
   }, []);
 
   const authorizeIdentity = useCallback(async (nextIdentity) => {
-    if (!endpoint) throw new Error('Missing VITE_APPS_SCRIPT_URL configuration.');
+    if (!endpoint) throw new Error('The app is not configured to connect to Google Sheets.');
     await submitToAppsScript({ endpoint, formId: 'auth-check', idToken: nextIdentity.token, values: {} });
     autoLoginDisabled.current = false;
     sessionStorage.removeItem(AUTO_LOGIN_DISABLED_KEY);
@@ -108,7 +112,7 @@ function App() {
 
   useEffect(() => {
     if (!clientId) {
-      setAuthError('Missing VITE_GOOGLE_CLIENT_ID configuration.');
+      setAuthError('Google sign-in is not configured.');
       return undefined;
     }
     const initialize = () => {
@@ -148,12 +152,14 @@ function App() {
   useEffect(() => {
     if (!identity) return undefined;
     const renewIn = Math.max(0, identity.expiresAt - Date.now() - (5 * 60 * 1000));
+    const renew = window.setTimeout(() => { if (googleReady && !autoLoginDisabled.current) window.google?.accounts?.id?.prompt(); }, renewIn);
     const timer = window.setTimeout(() => {
       setIdentity(null);
       setAuthState('signed-out');
-    }, renewIn);
-    return () => window.clearTimeout(timer);
-  }, [identity]);
+      setAuthError('Your session expired. Sign in again to continue your saved draft.');
+    }, Math.max(0, identity.expiresAt - Date.now()));
+    return () => { window.clearTimeout(renew); window.clearTimeout(timer); };
+  }, [identity, googleReady]);
 
   useEffect(() => {
     if (!googleReady || authState !== 'signed-out' || !googleButtonRef.current || !window.google?.accounts?.id) return;
@@ -180,7 +186,7 @@ function App() {
     setInstallHint(isIos ? 'In Safari, tap Share, then choose “Add to Home Screen”.' : 'Use your browser menu and choose “Install Sheet Machine”.');
   };
   return <><iframe className="bridge" name="sheetMachineSubmitFrame" title="Sheet Machine submission target" />
-    {identity ? <ApplicationShell identity={identity} theme={theme} setTheme={setTheme} onLogout={clearIdentity} canPromptInstall={Boolean(installPrompt)} installed={installed} installHint={installHint} onInstall={installApp} /> : <LoginScreen authState={authState} error={authError} buttonRef={googleButtonRef} />}
+    {identity ? <ApplicationShell identity={identity} theme={theme} setTheme={setTheme} onLogout={clearIdentity} canPromptInstall={Boolean(installPrompt)} installed={installed} installHint={installHint} onDismissInstall={() => setInstallHint('')} onInstall={installApp} /> : <LoginScreen authState={authState} error={authError} buttonRef={googleButtonRef} />}
   </>;
 }
 
@@ -195,7 +201,7 @@ function LoginScreen({ authState, error, buttonRef }) {
   </motion.section></main>;
 }
 
-function ApplicationShell({ identity, theme, setTheme, onLogout, canPromptInstall, installed, installHint, onInstall }) {
+function ApplicationShell({ identity, theme, setTheme, onLogout, canPromptInstall, installed, installHint, onDismissInstall, onInstall }) {
   const [activeFormId, setActiveFormId] = useState('event-register');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const form = FORMS[activeFormId];
@@ -214,91 +220,96 @@ function ApplicationShell({ identity, theme, setTheme, onLogout, canPromptInstal
           <button className="logout-button" type="button" onClick={onLogout}>Log out</button>
         </div>
       </header>
-      {installHint && <div className="install-hint" role="status">{installHint}</div>}
+      {installHint && <div className="install-hint" role="status">{installHint} <button type="button" onClick={onDismissInstall} aria-label="Dismiss install message">×</button></div>}
       <main className="page"><FormPage key={form.id} form={form} identity={identity} /></main>
     </section>
   </div>;
 }
 
 function FormPage({ form, identity }) {
-  const [values, setValues] = useState(() => blankValues(form));
-  const [destination, setDestination] = useState(form.destinations?.[0]?.id || '');
+  const [draft] = useState(() => readDraft(form));
+  const [values, setValues] = useState(() => ({ ...blankValues(form), ...draft.values }));
+  const [destination, setDestination] = useState(() => form.destinations?.some((item) => item.id === draft.destination) ? draft.destination : form.destinations?.[0]?.id || '');
+  const formRef = useRef(null);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [saveState, setSaveState] = useState('idle');
   const [toast, setToast] = useState(null);
   const reduceMotion = useReducedMotion();
   const isLoanForm = form.id === 'loan-register';
+  const destinationLabel = form.destinations?.find((item) => item.id === destination)?.label;
+  useEffect(() => { try { localStorage.setItem(draftKey(form.id), JSON.stringify({ values, destination })); } catch { /* Storage may be unavailable. */ } }, [form.id, values, destination]);
   useEffect(() => { if (!toast) return undefined; const timer = setTimeout(() => setToast(null), 3400); return () => clearTimeout(timer); }, [toast]);
   const setFieldValue = (field, value) => {
     const errorKey = field.type === 'date-range' ? field.startColumn : field.column;
     setValues((current) => ({ ...current, ...(typeof value === 'object' ? value : { [field.column]: value }) }));
-    setFieldErrors((current) => { const next = { ...current }; delete next[errorKey]; return next; });
+    setFieldErrors((current) => { const next = { ...current }; delete next[errorKey]; if (field.endColumn) delete next[field.endColumn]; return next; });
   };
   const submit = async (event) => {
     event.preventDefault(); setError(''); setFieldErrors({});
-    if (!endpoint) return setError('Missing VITE_APPS_SCRIPT_URL configuration.');
+    if (!endpoint) return setError('The app is not configured to connect to Google Sheets.');
     const issues = validateValues(form.fields, values, form.id);
-    if (Object.keys(issues).length) { const message = Object.values(issues)[0]; setFieldErrors(issues); setToast({ type: 'error', message }); return; }
+    if (Object.keys(issues).length) { const message = Object.values(issues)[0]; setFieldErrors(issues); setToast({ type: 'error', message }); requestAnimationFrame(() => formRef.current?.querySelector('[aria-invalid="true"]')?.focus()); return; }
     const submissionValues = { ...values, ...(form.destinations ? { destination } : {}) };
     if (isLoanForm) submissionValues.Outstanding = calculateOutstanding(values);
     setSaveState('saving');
     try {
       await submitToAppsScript({ endpoint, formId: form.id, idToken: identity.token, values: submissionValues });
-      setValues(blankValues(form)); setSaveState('success'); setToast({ type: 'success', message: isLoanForm ? 'Loan saved successfully.' : 'Event saved successfully.' });
+      setValues(blankValues(form)); setSaveState('success'); setToast({ type: 'success', message: isLoanForm ? 'Loan saved successfully.' : `Event saved to ${destinationLabel}.` });
       setTimeout(() => setSaveState('idle'), 1200);
     } catch (submissionError) { setSaveState('idle'); setError(submissionError.message); setToast({ type: 'error', message: submissionError.message }); }
   };
   return <><AnimatePresence mode="wait"><motion.div key="form" initial={reduceMotion ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: .3 }}>
-    <form className={`panel ${error ? 'has-error' : ''}`} onSubmit={submit}>
-      {form.destinations && <DestinationTabs destinations={form.destinations} destination={destination} onChange={setDestination} />}
-      <motion.div key={form.destinations ? destination : form.id} className="field-grid" initial="hidden" animate="visible" variants={{ hidden: { opacity: 0 }, visible: { opacity: 1, transition: { staggerChildren: reduceMotion ? 0 : .04 } } }}>{form.fields.map((field) => { const fieldError = fieldErrors[field.type === 'date-range' ? field.startColumn : field.column]; return <motion.div key={field.column} variants={{ hidden: { opacity: 0, y: 7 }, visible: { opacity: 1, y: 0 } }}><Field field={field} destination={destination} value={values[field.column]} values={values} onChange={(value) => setFieldValue(field, value)} /><AnimatePresence>{fieldError && <motion.p className="field-error" role="alert" initial={{ opacity: 0, height: 0, y: -4 }} animate={{ opacity: 1, height: 'auto', y: 0 }} exit={{ opacity: 0, height: 0 }}>{fieldError}</motion.p>}</AnimatePresence></motion.div>; })}</motion.div>
+    <form ref={formRef} className={`panel ${error ? 'has-error' : ''}`} onSubmit={submit} noValidate>
+      {form.destinations && <DestinationTabs destinations={form.destinations} destination={destination} onChange={(next) => { setDestination(next); setToast({ type: 'success', message: `Destination changed to ${form.destinations.find((item) => item.id === next)?.label}.` }); }} />}
+      <div className="field-grid">{form.fields.map((field) => { const fieldError = fieldErrors[field.type === 'date-range' ? field.startColumn : field.column] || (field.endColumn && fieldErrors[field.endColumn]); const errorId = `error-${field.column.replaceAll(/[^a-z0-9]+/gi, '-').toLowerCase()}`; return <div key={field.column}><Field field={field} error={fieldError} errorId={errorId} destination={destination} value={values[field.column]} values={values} onChange={(value) => setFieldValue(field, value)} />{fieldError && <p id={errorId} className="field-error">{fieldError}</p>}</div>; })}</div>
       <AnimatePresence>{error && <motion.div className="error inline-error" role="alert" initial={{ opacity: 0, height: 0, y: -4 }} animate={{ opacity: 1, height: 'auto', y: 0 }} exit={{ opacity: 0, height: 0 }}>{error}</motion.div>}</AnimatePresence>
-      <div className="form-footer"><p>{isLoanForm ? 'Outstanding is calculated automatically.' : 'Your event is saved to the selected timeline.'}</p><SaveButton state={saveState} label={form.submitLabel} /></div>
+      <div className="form-footer"><p>{isLoanForm ? 'Outstanding is calculated automatically.' : `Saving to ${destinationLabel}.`}</p><SaveButton state={saveState} label={isLoanForm ? form.submitLabel : `Save to ${destinationLabel}`} /></div>
     </form>
   </motion.div></AnimatePresence><Toast toast={toast} /></>;
 }
 
-function DestinationTabs({ destinations, destination, onChange }) { return <div className="destination-chips" role="radiogroup" aria-label="Event destination">{destinations.map((item) => <motion.button type="button" role="radio" aria-checked={destination === item.id} className={destination === item.id ? 'chip active' : 'chip'} key={item.id} onClick={() => onChange(item.id)} whileHover={{ y: -1 }} whileTap={{ scale: .98 }}>{destination === item.id && <motion.span className="chip-indicator" layoutId="destination-indicator" transition={spring} />}<span className="chip-content"><strong>{item.label}</strong></span></motion.button>)}</div>; }
+function DestinationTabs({ destinations, destination, onChange }) { return <div className="destination-chips" role="radiogroup" aria-label="Event destination">{destinations.map((item) => <label className={destination === item.id ? 'chip active' : 'chip'} key={item.id}><input className="chip-radio" type="radio" name="destination" value={item.id} checked={destination === item.id} onChange={() => onChange(item.id)} /><span className="chip-content"><strong>{item.label}</strong></span></label>)}</div>; }
 
 function SaveButton({ state, label }) { return <motion.button className={`save-button ${state}`} disabled={state !== 'idle'} whileTap={state === 'idle' ? { scale: .97 } : undefined} type="submit"><AnimatePresence mode="wait" initial={false}>{state === 'saving' ? <motion.span key="saving" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><Spinner /> Saving…</motion.span> : state === 'success' ? <motion.span key="success" initial={{ opacity: 0, scale: .8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>✓ Saved</motion.span> : <motion.span key="idle" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>{label} <b>→</b></motion.span>}</AnimatePresence></motion.button>; }
 function Spinner() { return <i className="spinner" aria-hidden="true" />; }
 function Toast({ toast }) { return <AnimatePresence>{toast && <motion.div className={`toast ${toast.type}`} role="status" initial={{ opacity: 0, y: 16, scale: .96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: .96 }} transition={{ duration: .22 }}><span>{toast.type === 'success' ? '✓' : '!'}</span>{toast.message}</motion.div>}</AnimatePresence>; }
 function FormSkeleton() { return <div className="skeleton-wrap" aria-label="Loading form"><div className="skeleton heading" /><div className="skeleton subheading" /><div className="panel skeleton-panel"><div className="skeleton tabs" />{Array.from({ length: 8 }, (_, index) => <div key={index} className={`skeleton field field-${index}`} />)}</div></div>; }
 
-function Field({ field, value, onChange, values, destination }) {
+function Field({ field, value, onChange, values, destination, error, errorId }) {
   const id = `field-${field.column.replaceAll(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
+  const access = { 'aria-invalid': Boolean(error), 'aria-describedby': error ? errorId : undefined, 'aria-required': field.required || undefined };
   const className = `input-field ${field.span === 2 ? 'wide' : ''}`;
   const choiceSelect = field.type === 'choice' && field.options.length > 0;
-  if (field.type === 'date-range') return <DateRangeField field={field} values={values} onChange={onChange} />;
-  if (field.type === 'choice' && field.control === 'chips') return <ChoiceChipField field={field} value={value} onChange={onChange} />;
+  if (field.type === 'date-range') return <DateRangeField id={id} access={access} field={field} values={values} onChange={onChange} />;
+  if (field.type === 'choice' && field.control === 'chips') return <ChoiceChipField access={access} field={field} value={value} onChange={onChange} />;
   if (field.type === 'tags') return <TagsField field={field} value={value} onChange={onChange} />;
-  if (field.type === 'people') return <PeopleField field={field} value={value} onChange={onChange} destination={destination} />;
-  if (field.type === 'person') return <PersonField field={field} value={value} onChange={onChange} />;
+  if (field.type === 'people') return <PeopleField id={id} access={access} field={field} value={value} onChange={onChange} destination={destination} />;
+  if (field.type === 'person') return <PersonField id={id} access={access} field={field} value={value} onChange={onChange} />;
   if (field.type === 'location') return <LocationField field={field} value={value} onChange={onChange} />;
-  if (field.type === 'url') return <UrlField field={field} value={value} onChange={onChange} />;
-  if (field.type === 'currency') return <CurrencyField field={field} value={value} onChange={onChange} />;
+  if (field.type === 'url') return <UrlField access={access} field={field} value={value} onChange={onChange} />;
+  if (field.type === 'currency') return <CurrencyField access={access} field={field} value={value} onChange={onChange} />;
   if (field.type === 'calculated-currency') return <CalculatedCurrencyField field={field} values={values} />;
-  return <label className={className} htmlFor={id}><FieldLabel field={field} />{field.type === 'textarea' ? <AutoGrowTextarea id={id} value={value} onChange={onChange} placeholder={field.placeholder} /> : choiceSelect ? <AnimatedSelect inputId={id} field={field} value={value} onChange={onChange} /> : field.type === 'date' ? <DateTextField id={id} value={value} onChange={onChange} /> : <input id={id} type={field.type} value={value} onChange={(event) => onChange(event.target.value)} placeholder={field.placeholder} />}</label>;
+  return <label className={className} htmlFor={id}><FieldLabel field={field} />{field.type === 'textarea' ? <AutoGrowTextarea id={id} value={value} onChange={onChange} placeholder={field.placeholder} /> : choiceSelect ? <AnimatedSelect inputId={id} access={access} field={field} value={value} onChange={onChange} /> : field.type === 'date' ? <DateTextField id={id} access={access} value={value} onChange={onChange} /> : <input {...access} id={id} type={field.type} value={value} onChange={(event) => onChange(event.target.value)} placeholder={field.placeholder} />}</label>;
 }
 
 function FieldLabel({ field }) { return <span className="field-label">{field.label}{field.required && <b> *</b>}</span>; }
-function DateTextField({ id, value, onChange }) {
+function DateTextField({ id, access, value, onChange }) {
   const [open, setOpen] = useState(false);
   const selectDate = (date) => { onChange(toDateValue(date)); setOpen(false); };
-  return <div className="date-control"><DatePicker id={id} selected={toLocalDate(value)} onChange={selectDate} open={open} onInputClick={() => setOpen(true)} onClickOutside={() => setOpen(false)} dateFormat="dd/MM/yyyy" placeholderText="DD/MM/YYYY" className="date-text-input" calendarClassName="sheet-datepicker" popperClassName="sheet-datepicker-popper" showPopperArrow={false} shouldCloseOnSelect /></div>;
+  return <div className="date-control"><DatePicker {...access} id={id} selected={toLocalDate(value)} onChange={selectDate} open={open} onInputClick={() => setOpen(true)} onClickOutside={() => setOpen(false)} dateFormat="dd/MM/yyyy" placeholderText="DD/MM/YYYY" className="date-text-input" calendarClassName="sheet-datepicker" popperClassName="sheet-datepicker-popper" showPopperArrow={false} shouldCloseOnSelect /></div>;
 }
-function AnimatedSelect({ inputId, field, value, onChange }) { return <Select inputId={inputId} classNamePrefix="search-select" isSearchable options={field.options.map((option) => ({ value: option, label: option }))} value={value ? { value, label: value } : null} onChange={(option) => onChange(option?.value || '')} placeholder="Search or select…" noOptionsMessage={() => 'No matching option'} components={{ Option: SelectOption }} menuPortalTarget={document.body} menuPosition="fixed" styles={selectStyles} />; }
+function AnimatedSelect({ inputId, access, field, value, onChange }) { return <Select {...access} inputId={inputId} classNamePrefix="search-select" isSearchable options={field.options.map((option) => ({ value: option, label: option }))} value={value ? { value, label: value } : null} onChange={(option) => onChange(option?.value || '')} placeholder="Search or select…" noOptionsMessage={() => 'No matching option'} components={{ Option: SelectOption }} menuPortalTarget={document.body} menuPosition="fixed" styles={selectStyles} />; }
 function SelectOption(props) { return <components.Option {...props}><span><HighlightMatch text={String(props.children)} query={props.selectProps.inputValue} /></span>{props.isSelected && <span className="select-check">✓</span>}</components.Option>; }
 function HighlightMatch({ text, query }) { if (!query) return text; const pieces = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig')); return <>{pieces.map((piece, index) => piece.toLowerCase() === query.toLowerCase() ? <mark key={index}>{piece}</mark> : piece)}</>; }
 
-function CurrencyField({ field, value, onChange }) {
+function CurrencyField({ field, access, value, onChange }) {
   const [focused, setFocused] = useState(false);
   const displayValue = focused || value === '' ? value : new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(Number(value));
-  return <label className={`input-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><div className="currency-control"><span aria-hidden="true">₹</span><input inputMode="decimal" value={displayValue} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={(event) => onChange(event.target.value.replaceAll(',', ''))} placeholder={field.placeholder} /></div></label>;
+  return <label className={`input-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><div className="currency-control"><span aria-hidden="true">₹</span><input {...access} inputMode="decimal" value={displayValue} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={(event) => onChange(event.target.value.replaceAll(',', ''))} placeholder={field.placeholder} /></div></label>;
 }
 function CalculatedCurrencyField({ field, values }) { return <div className={`input-field calculated-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><output>{formatCurrency(calculateOutstanding(values))}</output></div>; }
-function PersonField({ field, value, onChange }) { const options = [...new Set([...field.options, ...(value ? [value] : [])])].map((name) => ({ value: name, label: name })); return <label className={`input-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><CreatableSelect classNamePrefix="search-select" isSearchable options={options} value={value ? { value, label: value } : null} onChange={(selected) => onChange(selected?.value?.trim() || '')} placeholder={field.placeholder} noOptionsMessage={() => 'Type to add a person'} formatCreateLabel={(name) => `Add “${name}”`} components={{ Option: SelectOption }} menuPortalTarget={document.body} menuPosition="fixed" styles={selectStyles} /></label>; }
+function PersonField({ id, access, field, value, onChange }) { const options = [...new Set([...field.options, ...(value ? [value] : [])])].map((name) => ({ value: name, label: name })); return <label htmlFor={id} className={`input-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><CreatableSelect {...access} inputId={id} classNamePrefix="search-select" isSearchable options={options} value={value ? { value, label: value } : null} onChange={(selected) => onChange(selected?.value?.trim() || '')} placeholder={field.placeholder} noOptionsMessage={() => 'Type to add a person'} formatCreateLabel={(name) => `Add “${name}”`} components={{ Option: SelectOption }} menuPortalTarget={document.body} menuPosition="fixed" styles={selectStyles} /></label>; }
 function LocationField({ field, value, onChange }) {
   const id = `field-${field.column.replaceAll(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
   const listId = `${id}-suggestions`;
@@ -309,19 +320,19 @@ function LocationField({ field, value, onChange }) {
   </label>;
 }
 
-function ChoiceChipField({ field, value, onChange }) { return <div className={`input-field choice-chips-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><div className="choice-chips" role="radiogroup" aria-label={field.label}>{field.options.map((option) => <motion.button key={option} type="button" role="radio" aria-checked={value === option} className={`choice-chip ${field.chipTone} option-${option.toLowerCase().replaceAll(/[^a-z]+/g, '-')}${value === option ? ' active' : ''}`} onClick={() => onChange(option)} whileTap={{ scale: .96 }}>{value === option && <motion.span className="choice-active-pill" layoutId={`choice-${field.column}`} transition={spring} />}<span className="choice-content"><ChoiceIcon field={field.column} option={option} />{option}</span></motion.button>)}</div></div>; }
+function ChoiceChipField({ field, access, value, onChange }) { return <div className={`input-field choice-chips-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><div className="choice-chips" role="radiogroup" aria-label={field.label} aria-required={field.required || undefined}>{field.options.map((option) => <label key={option} className={`choice-chip ${field.chipTone} option-${option.toLowerCase().replaceAll(/[^a-z]+/g, '-')}${value === option ? ' active' : ''}`}><input {...access} className="chip-radio" type="radio" name={field.column} value={option} checked={value === option} onChange={() => onChange(option)} />{value === option && <span className="choice-active-pill" />}<span className="choice-content"><ChoiceIcon field={field.column} option={option} />{option}</span></label>)}</div></div>; }
 const CHOICE_ICONS = { 'Event Type': { Personal: '●', Family: '♡', Social: '◉', Professional: '▣' }, 'Emotional Importance': { Low: '↓', Medium: '−', High: '↑', 'Life-Changing': '✦' }, 'Event Status': { Planned: '◷', Ongoing: '◌', Completed: '✓', Cancelled: '×' } };
 function ChoiceIcon({ field, option }) { return <span className="choice-chip-icon" aria-hidden="true">{CHOICE_ICONS[field]?.[option] || '•'}</span>; }
 
 function useCompactCalendar() { const [compact, setCompact] = useState(() => window.innerWidth <= 680); useEffect(() => { const update = () => setCompact(window.innerWidth <= 680); window.addEventListener('resize', update); return () => window.removeEventListener('resize', update); }, []); return compact; }
 function toLocalDate(value) { if (!value) return undefined; const [year, month, day] = value.split('-').map(Number); return new Date(year, month - 1, day); }
 function toDateValue(date) { if (!date) return ''; return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }
-function DateRangeField({ field, values, onChange }) {
+function DateRangeField({ id, access, field, values, onChange }) {
   const compact = useCompactCalendar();
   const [open, setOpen] = useState(false);
   const startDate = toLocalDate(values[field.startColumn]); const endDate = toLocalDate(values[field.endColumn]);
   const selectRange = ([start, end]) => { onChange({ [field.startColumn]: toDateValue(start), [field.endColumn]: toDateValue(end) }); if (end) setOpen(false); };
-  return <label className="input-field wide range-field"><FieldLabel field={field} /><DatePicker selected={startDate} onChange={selectRange} startDate={startDate} endDate={endDate} selectsRange monthsShown={compact ? 1 : 2} open={open} onInputClick={() => setOpen(true)} onClickOutside={() => setOpen(false)} dateFormat="dd/MM/yyyy" placeholderText="Select a start and end date" className="range-picker-input" calendarClassName="sheet-datepicker sheet-range-datepicker" popperClassName="sheet-datepicker-popper" showPopperArrow={false} shouldCloseOnSelect /></label>;
+  return <label htmlFor={id} className="input-field wide range-field"><FieldLabel field={field} /><DatePicker {...access} id={id} selected={startDate} onChange={selectRange} startDate={startDate} endDate={endDate} selectsRange monthsShown={compact ? 1 : 2} open={open} onInputClick={() => setOpen(true)} onClickOutside={() => setOpen(false)} dateFormat="dd/MM/yyyy" placeholderText="Select a start and end date" className="range-picker-input" calendarClassName="sheet-datepicker sheet-range-datepicker" popperClassName="sheet-datepicker-popper" showPopperArrow={false} shouldCloseOnSelect /></label>;
 }
 
 function TagsField({ field, value, onChange }) { const [draft, setDraft] = useState(''); const tags = value ? value.split(',').map((tag) => tag.trim()).filter(Boolean) : []; const add = () => { const next = draft.trim().replace(/,/g, ''); if (!next || tags.includes(next)) return setDraft(''); onChange([...tags, next].join(', ')); setDraft(''); }; return <label className="input-field wide"><FieldLabel field={field} /><div className="tags-box"><AnimatePresence initial={false}>{tags.map((tag) => <motion.button type="button" className="tag" key={tag} onClick={() => onChange(tags.filter((item) => item !== tag).join(', '))} initial={{ opacity: 0, scale: .8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: .8 }}>{tag}<span>×</span></motion.button>)}</AnimatePresence><input value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Backspace' && !draft && tags.length) onChange(tags.slice(0, -1).join(', ')); if (event.key === 'Enter' || event.key === ',') { event.preventDefault(); add(); } }} onBlur={add} placeholder={field.placeholder} /></div></label>; }
@@ -332,16 +343,16 @@ const PEOPLE_GROUPS = [
   { label: 'Surendranagar Society', members: ['Karan', 'Manish Bhai', 'Jayraj', 'Jayesh Bhai', 'Meet'] },
 ];
 const PRASHANT_PEOPLE = ["Khyati's Family", 'Khyati', 'Aditya', 'Parth', 'Poonam', 'Monica', 'Karan', 'Manish Bhai', 'Jayraj', 'Jayesh Bhai'];
-function PeopleField({ field, value, onChange, destination }) {
+function PeopleField({ id, access, field, value, onChange, destination }) {
   const people = value ? value.split(',').map((name) => name.trim()).filter(Boolean) : [];
   const personOptions = [...new Set([...field.options, ...(destination === 'prashant' ? [...PRASHANT_PEOPLE, ...PEOPLE_GROUPS.flatMap((group) => group.members)] : []), ...people])].map((name) => ({ value: name, label: name }));
   const options = destination === 'prashant' ? [
     { label: 'Groups', options: PEOPLE_GROUPS.map((group) => ({ value: `group:${group.label}`, label: `${group.label} (Group)`, members: group.members })) },
     { label: 'People', options: personOptions },
   ] : personOptions;
-  return <label className="input-field people-field"><FieldLabel field={field} /><CreatableSelect classNamePrefix="search-select" isMulti isSearchable options={options} value={people.map((name) => ({ value: name, label: name }))} onChange={(selected) => onChange([...new Set((selected || []).flatMap((option) => option.members || [option.value.trim()]).filter(Boolean))].join(', '))} placeholder={field.placeholder} noOptionsMessage={() => 'Type to add a person'} formatCreateLabel={(name) => `Add “${name}”`} components={{ Option: SelectOption }} menuPortalTarget={document.body} menuPosition="fixed" styles={selectStyles} /></label>;
+  return <label htmlFor={id} className="input-field people-field"><FieldLabel field={field} /><CreatableSelect {...access} inputId={id} classNamePrefix="search-select" isMulti isSearchable options={options} value={people.map((name) => ({ value: name, label: name }))} onChange={(selected) => onChange([...new Set((selected || []).flatMap((option) => option.members || [option.value.trim()]).filter(Boolean))].join(', '))} placeholder={field.placeholder} noOptionsMessage={() => 'Type to add a person'} formatCreateLabel={(name) => `Add “${name}”`} components={{ Option: SelectOption }} menuPortalTarget={document.body} menuPosition="fixed" styles={selectStyles} /></label>;
 }
-function UrlField({ field, value, onChange }) { const [pasted, setPasted] = useState(false); const paste = async () => { try { onChange(await navigator.clipboard.readText()); setPasted(true); setTimeout(() => setPasted(false), 1200); } catch { /* Clipboard permission was not granted. */ } }; return <label className="input-field wide"><FieldLabel field={field} /><div className="url-control"><input type="url" value={value} onChange={(event) => onChange(event.target.value)} placeholder={field.placeholder} /><button type="button" onClick={paste} aria-label="Paste from clipboard" title={pasted ? 'Pasted' : 'Paste from clipboard'}>{pasted ? '✓' : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v2H9zM7 6h10a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zm0 2v11h10V8H7zm3 3h4v2h-4zm0 4h4v2h-4z" /></svg>}</button></div></label>; }
+function UrlField({ field, access, value, onChange }) { const [pasted, setPasted] = useState(false); const [pasteError, setPasteError] = useState(''); const paste = async () => { try { onChange(await navigator.clipboard.readText()); setPasteError(''); setPasted(true); setTimeout(() => setPasted(false), 1200); } catch { setPasteError('Could not access the clipboard. Paste the link manually.'); } }; return <label className="input-field wide"><FieldLabel field={field} /><div className="url-control"><input {...access} type="url" value={value} onChange={(event) => onChange(event.target.value)} placeholder={field.placeholder} /><button type="button" onClick={paste} aria-label="Paste from clipboard" title={pasted ? 'Pasted' : 'Paste from clipboard'}>{pasted ? '✓' : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v2H9zM7 6h10a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zm0 2v11h10V8H7zm3 3h4v2h-4zm0 4h4v2h-4z" /></svg>}</button></div>{pasteError && <span className="field-error" role="status">{pasteError}</span>}</label>; }
 function AutoGrowTextarea({ id, value, onChange, placeholder }) { const ref = useRef(null); const resize = () => { if (ref.current) { ref.current.style.height = 'auto'; ref.current.style.height = `${ref.current.scrollHeight}px`; } }; useEffect(resize, [value]); return <textarea ref={ref} id={id} value={value} onChange={(event) => { onChange(event.target.value); requestAnimationFrame(resize); }} placeholder={placeholder} />; }
 
 createRoot(document.getElementById('root')).render(<App />);

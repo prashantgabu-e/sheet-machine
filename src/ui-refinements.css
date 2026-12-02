@@ -490,3 +490,19 @@
 [data-theme=dark] .search-select__group-heading { color: #aabbd4; }
 [data-theme=dark] .search-select__option mark { background: #51478b; color: #fff; }
 [data-theme=dark] .field-error { color: #ffabb8; }
+
+.chip-radio {
+  position: absolute;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0;
+}
+.chip:has(.chip-radio:focus-visible),
+.choice-chip:has(.chip-radio:focus-visible) { outline: 2px solid #8b7bef; outline-offset: 2px; }
+.destination-chips .chip { position: relative; cursor: pointer; }
+.install-hint button { border: 0; background: transparent; color: inherit; font-size: 1.2rem; cursor: pointer; }
+@media (max-width: 680px) {
+  .destination-chips .chip, .choice-chips-field .choice-chip { min-height: 44px; }
+  .sheet-datepicker .react-datepicker__day { min-width: 2.5rem; line-height: 2.75rem; }
+}
+@media (max-width: 540px) { .theme-select { display: block; } }
