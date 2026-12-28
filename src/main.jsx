@@ -276,7 +276,7 @@ function FormPage({ form, identity }) {
       {savedEntry && !editing && <div className="saved-entry" role="status"><span>✓ {savedEntry.label} saved.</span><div><button type="button" disabled={saveState === 'saving'} onClick={undo}>Undo</button><button type="button" disabled={saveState === 'saving'} onClick={() => { if (JSON.stringify(values) !== JSON.stringify(blankValues(form)) && !window.confirm('Editing the saved entry will replace your current draft. Continue?')) return; setValues(savedEntry.values); setDestination(savedEntry.destination); setEditing(true); }}>Edit</button></div></div>}
       {editing && <div className="saved-entry" role="status"><span>Editing saved entry.</span><button type="button" onClick={() => { setEditing(false); setValues(blankValues(form)); }}>Cancel edit</button></div>}
       {form.destinations && <DestinationTabs destinations={form.destinations} destination={destination} onChange={(next) => { if (editing) { setError('Cancel editing before changing the destination.'); return; } setDestination(next); setToast({ type: 'success', message: `Destination changed to ${form.destinations.find((item) => item.id === next)?.label}.` }); }} />}
-      <div className="field-grid">{form.fields.map((field) => { const fieldError = fieldErrors[field.type === 'date-range' ? field.startColumn : field.column] || (field.endColumn && fieldErrors[field.endColumn]); const errorId = `error-${field.column.replaceAll(/[^a-z0-9]+/gi, '-').toLowerCase()}`; return <div key={field.column} className={field.chipTone === 'category' ? 'category-field-wrap' : undefined}><Field field={field} error={fieldError} errorId={errorId} destination={destination} value={values[field.column]} values={values} onChange={(value) => setFieldValue(field, value)} />{fieldError && <p id={errorId} className="field-error">{fieldError}</p>}</div>; })}</div>
+      <div className="field-grid">{form.fields.map((field) => { const fieldError = fieldErrors[field.type === 'date-range' ? field.startColumn : field.column] || (field.endColumn && fieldErrors[field.endColumn]); const errorId = `error-${field.column.replaceAll(/[^a-z0-9]+/gi, '-').toLowerCase()}`; return <div key={field.column} className={field.chipTone === 'category' ? 'category-field-wrap' : field.column === 'Event Description' ? 'event-description-wrap' : undefined}><Field field={field} error={fieldError} errorId={errorId} destination={destination} value={values[field.column]} values={values} onChange={(value) => setFieldValue(field, value)} />{fieldError && <p id={errorId} className="field-error">{fieldError}</p>}</div>; })}</div>
       <AnimatePresence>{error && <motion.div className="error inline-error" role="alert" initial={{ opacity: 0, height: 0, y: -4 }} animate={{ opacity: 1, height: 'auto', y: 0 }} exit={{ opacity: 0, height: 0 }}>{error}</motion.div>}</AnimatePresence>
       <div className="form-footer"><p>{isLoanForm ? 'Outstanding is calculated automatically.' : `Saving to ${destinationLabel}.`}</p><SaveButton state={saveState} label={editing ? 'Save changes' : isLoanForm ? form.submitLabel : `Save to ${destinationLabel}`} /></div>
     </form>
@@ -305,7 +305,8 @@ function Field({ field, value, onChange, values, destination, error, errorId }) 
   if (field.type === 'url') return <UrlField access={access} field={field} value={value} onChange={onChange} />;
   if (field.type === 'currency') return <CurrencyField access={access} field={field} value={value} onChange={onChange} />;
   if (field.type === 'calculated-currency') return <CalculatedCurrencyField field={field} values={values} />;
-  return <label className={className} htmlFor={id}><FieldLabel field={field} />{field.type === 'textarea' ? <AutoGrowTextarea id={id} value={value} onChange={onChange} placeholder={field.placeholder} /> : choiceSelect ? <AnimatedSelect inputId={id} access={access} field={field} value={value} onChange={onChange} /> : field.type === 'date' ? <DateTextField id={id} access={access} value={value} onChange={onChange} /> : <input {...access} id={id} type={field.type} value={value} onChange={(event) => onChange(event.target.value)} placeholder={field.placeholder} />}</label>;
+  if (field.type === 'date') return <div className={className}><label htmlFor={id}><FieldLabel field={field} /></label><DateTextField id={id} access={access} value={value} onChange={onChange} /></div>;
+  return <label className={className} htmlFor={id}><FieldLabel field={field} />{field.type === 'textarea' ? <AutoGrowTextarea id={id} value={value} onChange={onChange} placeholder={field.placeholder} /> : choiceSelect ? <AnimatedSelect inputId={id} access={access} field={field} value={value} onChange={onChange} /> : <input {...access} id={id} type={field.type} value={value} onChange={(event) => onChange(event.target.value)} placeholder={field.placeholder} />}</label>;
 }
 
 function FieldLabel({ field }) { return <span className="field-label">{field.label}{field.required && <b> *</b>}</span>; }
@@ -319,9 +320,23 @@ function SelectOption(props) { return <components.Option {...props}><span><Highl
 function HighlightMatch({ text, query }) { if (!query) return text; const pieces = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig')); return <>{pieces.map((piece, index) => piece.toLowerCase() === query.toLowerCase() ? <mark key={index}>{piece}</mark> : piece)}</>; }
 
 function CurrencyField({ field, access, value, onChange }) {
-  const [focused, setFocused] = useState(false);
-  const displayValue = focused || value === '' ? value : new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(Number(value));
-  return <label className={`input-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><div className="currency-control"><span aria-hidden="true">₹</span><input {...access} inputMode="decimal" value={displayValue} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={(event) => onChange(event.target.value.replaceAll(',', ''))} placeholder={field.placeholder} /></div></label>;
+  const formatAmount = (amount) => {
+    const [whole, ...decimals] = String(amount ?? '').split('.');
+    const grouped = whole.replace(/\B(?=(?:\d{2})*\d{3}$)/g, ',');
+    return decimals.length ? `${grouped}.${decimals.join('')}` : grouped;
+  };
+  const handleChange = (event) => {
+    const input = event.target;
+    const clean = (text) => { const parts = text.replace(/[^\d.]/g, '').split('.'); return parts[0] + (parts.length > 1 ? `.${parts.slice(1).join('')}` : ''); };
+    const raw = clean(input.value);
+    const cursor = clean(input.value.slice(0, input.selectionStart ?? input.value.length)).length;
+    const formatted = formatAmount(raw);
+    let position = 0; let characters = 0;
+    while (position < formatted.length && characters < cursor) { if (formatted[position] !== ',') characters += 1; position += 1; }
+    onChange(raw);
+    requestAnimationFrame(() => { if (document.activeElement === input) input.setSelectionRange(position, position); });
+  };
+  return <label className={`input-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><div className="currency-control"><span aria-hidden="true">₹</span><input {...access} type="text" inputMode="decimal" autoComplete="off" value={formatAmount(value)} onChange={handleChange} placeholder={field.placeholder} /></div></label>;
 }
 function CalculatedCurrencyField({ field, values }) { return <div className={`input-field calculated-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><output>{formatCurrency(calculateOutstanding(values))}</output></div>; }
 function PersonField({ id, access, field, value, onChange }) { const options = [...new Set([...field.options, ...(value ? [value] : [])])].map((name) => ({ value: name, label: name })); return <label htmlFor={id} className={`input-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><CreatableSelect {...access} inputId={id} classNamePrefix="search-select" isSearchable options={options} value={value ? { value, label: value } : null} onChange={(selected) => onChange(selected?.value?.trim() || '')} placeholder={field.placeholder} noOptionsMessage={() => 'Type to add a person'} formatCreateLabel={(name) => `Add “${name}”`} components={{ Option: SelectOption }} menuPortalTarget={document.body} menuPosition="fixed" styles={selectStyles} /></label>; }

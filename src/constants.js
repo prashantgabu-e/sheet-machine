@@ -11,6 +11,7 @@ export const EVENT_FORM = {
   ],
   fields: [
     { column: 'Event Name', label: 'Event name', type: 'text', required: true, placeholder: 'e.g. Goa Family Vacation', span: 2 },
+    { column: 'Event Description', label: 'Event description', type: 'textarea', placeholder: 'What happened? Add useful context.', span: 2 },
     { column: 'Event Category', label: 'Event category', type: 'choice', control: 'chips', chipTone: 'category', required: true, options: ['Family', 'Travel', 'Birthday', 'Celebration', 'Relationship', 'Health', 'Education', 'Career', 'Finance', 'Spiritual', 'Personal', 'Shaguns', 'Gifts', 'Other'] },
     { column: 'Event Status', label: 'Event status', type: 'choice', control: 'chips', chipTone: 'status', required: true, defaultValue: 'Completed', options: ['Planned', 'Ongoing', 'Completed', 'Cancelled'] },
     { column: 'Event Dates', label: 'Event dates', type: 'date-range', required: true, defaultValue: 'today', startColumn: 'Start Date', endColumn: 'End Date', span: 2 },
@@ -21,7 +22,6 @@ export const EVENT_FORM = {
     { column: 'Amount Spent (₹)', label: 'Amount spent', type: 'currency', min: 0, placeholder: '0' },
     { column: 'Memories / Highlights', label: 'Memories & highlights', type: 'textarea', placeholder: 'Most memorable moments', span: 2 },
     { column: 'Lessons Learned', label: 'Lessons learned', type: 'textarea', placeholder: 'What this experience taught you', span: 2 },
-    { column: 'Event Description', label: 'Event description', type: 'textarea', placeholder: 'What happened? Add useful context.', span: 2 },
     { column: 'Tags', label: 'Tags', type: 'tags', placeholder: 'Type a tag, then press Enter or comma', span: 2 },
   ],
 };

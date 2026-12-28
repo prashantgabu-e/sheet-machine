@@ -509,6 +509,7 @@
 
 /* Compact category choices use the full row and wrap naturally on small screens. */
 .field-grid > .category-field-wrap { grid-column: 1 / -1; }
+.field-grid > .event-description-wrap:has(.wide) { grid-column: 1 / -1; }
 .category-field-wrap .choice-chips { min-height: 0; gap: 6px; align-items: center; }
 .choice-chip.category { --category-color: #6754c8; min-height: 32px; border-color: color-mix(in srgb, var(--category-color) 35%, transparent); background: color-mix(in srgb, var(--category-color) 7%, white); color: #344158; }
 .choice-chip.category .choice-content { padding: 4px 9px; }
