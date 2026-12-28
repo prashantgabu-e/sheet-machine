@@ -25,7 +25,9 @@ function sheetsAppend_(spreadsheetId, sheetName, row, serialHeader) {
   const header = serialHeader || 'Sr. No.';
   const serialColumn = headers.indexOf(header) + 1;
   if (!serialColumn) throw new Error(`The destination sheet must contain a ${header} header.`);
-  sheet.getRange(nextAppendRow_(sheet, serialColumn), 1, 1, row.length).setValues([row]);
+  const rowNumber = nextAppendRow_(sheet, serialColumn);
+  sheet.getRange(rowNumber, 1, 1, row.length).setValues([row]);
+  return rowNumber;
 }
 
 function nextAppendRow_(sheet, keyColumn) {

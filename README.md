@@ -72,6 +72,8 @@ VITE_GOOGLE_CLIENT_ID=YOUR_CLIENT_ID.apps.googleusercontent.com
 
 After each Apps Script deployment, verify the exact `/exec` URL without writing a row:
 
+Redeploy both `Code.gs` and `Sheets.gs` to enable Undo and Edit for newly saved entries. These actions use a temporary receipt (up to six hours, subject to cache eviction) and refuse to change a row that has been modified in the sheet. Once a receipt expires, make corrections in Google Sheets.
+
 ```bash
 npm run debug:apps-script -- https://script.google.com/macros/s/DEPLOYMENT_ID/exec
 ```

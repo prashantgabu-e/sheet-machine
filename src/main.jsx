@@ -30,7 +30,7 @@ const localToday = () => {
 };
 const fieldDefaultValue = (field) => field.defaultValue === 'today' ? localToday() : field.defaultValue || '';
 const blankValues = (form) => Object.fromEntries(form.fields.flatMap((field) => field.type === 'date-range'
-  ? [[field.startColumn, ''], [field.endColumn, '']]
+  ? [[field.startColumn, fieldDefaultValue(field)], [field.endColumn, fieldDefaultValue(field)]]
   : [[field.column, fieldDefaultValue(field)]]));
 
 function decodeIdToken(token) {
@@ -209,16 +209,12 @@ function ApplicationShell({ identity, theme, setTheme, onLogout, canPromptInstal
   return <div className="app-shell"><aside className={`sidebar ${sidebarOpen ? 'open' : ''}`} aria-label="Primary navigation">
     <a className="brand sidebar-brand" href={import.meta.env.BASE_URL}><span className="brand-mark">S</span><span>Sheet Machine</span></a>
     <nav className="sidebar-nav"><p>Workspace</p>{APP_NAVIGATION.map((item) => <motion.button key={item.id} type="button" className={activeFormId === item.id ? 'nav-item active' : 'nav-item'} onClick={() => navigate(item.id)} whileTap={{ scale: .97 }}><span aria-hidden="true">{item.icon}</span>{item.label}</motion.button>)}</nav>
+    <div className="sidebar-settings"><p>Settings</p>{!installed && <button className="nav-item" type="button" onClick={() => { onInstall(); setSidebarOpen(false); }}><span aria-hidden="true">↓</span>{canPromptInstall ? 'Install app' : 'Install help'}</button>}<label className="sidebar-theme"><span>Theme</span><select className="theme-select" aria-label="Color theme" value={theme} onChange={(event) => setTheme(event.target.value)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><button className="nav-item" type="button" onClick={onLogout}><span aria-hidden="true">↪</span>Log out</button></div>
     <div className="sidebar-account"><span className="presence" /><span title={identity.email}>{identity.email}</span></div>
   </aside>{sidebarOpen && <button className="sidebar-scrim" type="button" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
     <section className="app-content">
       <header className="topbar">
         <button type="button" className="menu-button" aria-label="Open navigation" onClick={() => setSidebarOpen(true)}>☰</button>
-        <div className="top-actions">
-          {!installed && <button className="install-button" type="button" onClick={onInstall}>{canPromptInstall ? 'Install app' : 'Install help'}</button>}
-          <select className="theme-select" aria-label="Color theme" value={theme} onChange={(event) => setTheme(event.target.value)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
-          <button className="logout-button" type="button" onClick={onLogout}>Log out</button>
-        </div>
       </header>
       {installHint && <div className="install-hint" role="status">{installHint} <button type="button" onClick={onDismissInstall} aria-label="Dismiss install message">×</button></div>}
       <main className="page"><FormPage key={form.id} form={form} identity={identity} /></main>
@@ -235,36 +231,54 @@ function FormPage({ form, identity }) {
   const [fieldErrors, setFieldErrors] = useState({});
   const [saveState, setSaveState] = useState('idle');
   const [toast, setToast] = useState(null);
+  const [savedEntry, setSavedEntry] = useState(() => draft.savedEntry || null);
+  const [editing, setEditing] = useState(() => Boolean(draft.editing && draft.savedEntry));
+  const [manualStatus, setManualStatus] = useState(() => Boolean(draft.manualStatus));
+  const pending = useRef(false);
   const reduceMotion = useReducedMotion();
   const isLoanForm = form.id === 'loan-register';
   const destinationLabel = form.destinations?.find((item) => item.id === destination)?.label;
-  useEffect(() => { try { localStorage.setItem(draftKey(form.id), JSON.stringify({ values, destination })); } catch { /* Storage may be unavailable. */ } }, [form.id, values, destination]);
+  useEffect(() => { try { localStorage.setItem(draftKey(form.id), JSON.stringify({ values, destination, savedEntry, editing, manualStatus })); } catch { /* Storage may be unavailable. */ } }, [form.id, values, destination, savedEntry, editing, manualStatus]);
   useEffect(() => { if (!toast) return undefined; const timer = setTimeout(() => setToast(null), 3400); return () => clearTimeout(timer); }, [toast]);
   const setFieldValue = (field, value) => {
     const errorKey = field.type === 'date-range' ? field.startColumn : field.column;
-    setValues((current) => ({ ...current, ...(typeof value === 'object' ? value : { [field.column]: value }) }));
+    if (field.column === 'Event Status') setManualStatus(true);
+    const suggestedStatus = field.type === 'date-range' && !manualStatus && value[field.startColumn] ? (value[field.startColumn] > localToday() ? 'Planned' : 'Completed') : null;
+    setValues((current) => ({ ...current, ...(typeof value === 'object' ? value : { [field.column]: value }), ...(suggestedStatus ? { 'Event Status': suggestedStatus } : {}) }));
     setFieldErrors((current) => { const next = { ...current }; delete next[errorKey]; if (field.endColumn) delete next[field.endColumn]; return next; });
   };
   const submit = async (event) => {
-    event.preventDefault(); setError(''); setFieldErrors({});
+    event.preventDefault(); if (pending.current) return; setError(''); setFieldErrors({});
     if (!endpoint) return setError('The app is not configured to connect to Google Sheets.');
     const issues = validateValues(form.fields, values, form.id);
     if (Object.keys(issues).length) { const message = Object.values(issues)[0]; setFieldErrors(issues); setToast({ type: 'error', message }); requestAnimationFrame(() => formRef.current?.querySelector('[aria-invalid="true"]')?.focus()); return; }
     const submissionValues = { ...values, ...(form.destinations ? { destination } : {}) };
+    if (!isLoanForm) delete submissionValues['Event Type'];
     if (isLoanForm) submissionValues.Outstanding = calculateOutstanding(values);
-    setSaveState('saving');
+    pending.current = true; setSaveState('saving');
     try {
-      await submitToAppsScript({ endpoint, formId: form.id, idToken: identity.token, values: submissionValues });
-      setValues(blankValues(form)); setSaveState('success'); setToast({ type: 'success', message: isLoanForm ? 'Loan saved successfully.' : `Event saved to ${destinationLabel}.` });
-      setTimeout(() => setSaveState('idle'), 1200);
-    } catch (submissionError) { setSaveState('idle'); setError(submissionError.message); setToast({ type: 'error', message: submissionError.message }); }
+      const response = await submitToAppsScript({ endpoint, formId: editing ? 'saved-entry-edit' : form.id, idToken: identity.token, values: editing ? { receipt: savedEntry.receipt, values: submissionValues } : submissionValues });
+      setSavedEntry(response.receipt ? { receipt: response.receipt, values: submissionValues, destination, label: isLoanForm ? 'Loan' : `Event to ${destinationLabel}` } : null);
+      setValues(blankValues(form)); setManualStatus(false); setEditing(false); setSaveState('idle');
+      if (!response.receipt) setToast({ type: 'success', message: 'Saved. Undo and edit require the latest Apps Script deployment.' });
+    } catch (submissionError) { setSaveState('idle'); setError(submissionError.message); setToast({ type: 'error', message: submissionError.message }); } finally { pending.current = false; }
+  };
+  const undo = async () => {
+    if (pending.current || !savedEntry) return;
+    const hasNewDraft = JSON.stringify(values) !== JSON.stringify(blankValues(form));
+    pending.current = true; setSaveState('saving'); setError('');
+    try { await submitToAppsScript({ endpoint, formId: 'saved-entry-undo', idToken: identity.token, values: { receipt: savedEntry.receipt } }); if (!hasNewDraft) { setValues(savedEntry.values); setDestination(savedEntry.destination); } setSavedEntry(null); setEditing(false); setToast({ type: 'success', message: hasNewDraft ? 'Save undone. Your current draft is unchanged.' : 'Save undone. The entry is back in the form.' }); }
+    catch (undoError) { setError(undoError.message); }
+    finally { pending.current = false; setSaveState('idle'); }
   };
   return <><AnimatePresence mode="wait"><motion.div key="form" initial={reduceMotion ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: .3 }}>
     <form ref={formRef} className={`panel ${error ? 'has-error' : ''}`} onSubmit={submit} noValidate>
-      {form.destinations && <DestinationTabs destinations={form.destinations} destination={destination} onChange={(next) => { setDestination(next); setToast({ type: 'success', message: `Destination changed to ${form.destinations.find((item) => item.id === next)?.label}.` }); }} />}
-      <div className="field-grid">{form.fields.map((field) => { const fieldError = fieldErrors[field.type === 'date-range' ? field.startColumn : field.column] || (field.endColumn && fieldErrors[field.endColumn]); const errorId = `error-${field.column.replaceAll(/[^a-z0-9]+/gi, '-').toLowerCase()}`; return <div key={field.column}><Field field={field} error={fieldError} errorId={errorId} destination={destination} value={values[field.column]} values={values} onChange={(value) => setFieldValue(field, value)} />{fieldError && <p id={errorId} className="field-error">{fieldError}</p>}</div>; })}</div>
+      {savedEntry && !editing && <div className="saved-entry" role="status"><span>✓ {savedEntry.label} saved.</span><div><button type="button" disabled={saveState === 'saving'} onClick={undo}>Undo</button><button type="button" disabled={saveState === 'saving'} onClick={() => { if (JSON.stringify(values) !== JSON.stringify(blankValues(form)) && !window.confirm('Editing the saved entry will replace your current draft. Continue?')) return; setValues(savedEntry.values); setDestination(savedEntry.destination); setEditing(true); }}>Edit</button></div></div>}
+      {editing && <div className="saved-entry" role="status"><span>Editing saved entry.</span><button type="button" onClick={() => { setEditing(false); setValues(blankValues(form)); }}>Cancel edit</button></div>}
+      {form.destinations && <DestinationTabs destinations={form.destinations} destination={destination} onChange={(next) => { if (editing) { setError('Cancel editing before changing the destination.'); return; } setDestination(next); setToast({ type: 'success', message: `Destination changed to ${form.destinations.find((item) => item.id === next)?.label}.` }); }} />}
+      <div className="field-grid">{form.fields.map((field) => { const fieldError = fieldErrors[field.type === 'date-range' ? field.startColumn : field.column] || (field.endColumn && fieldErrors[field.endColumn]); const errorId = `error-${field.column.replaceAll(/[^a-z0-9]+/gi, '-').toLowerCase()}`; return <div key={field.column} className={field.chipTone === 'category' ? 'category-field-wrap' : undefined}><Field field={field} error={fieldError} errorId={errorId} destination={destination} value={values[field.column]} values={values} onChange={(value) => setFieldValue(field, value)} />{fieldError && <p id={errorId} className="field-error">{fieldError}</p>}</div>; })}</div>
       <AnimatePresence>{error && <motion.div className="error inline-error" role="alert" initial={{ opacity: 0, height: 0, y: -4 }} animate={{ opacity: 1, height: 'auto', y: 0 }} exit={{ opacity: 0, height: 0 }}>{error}</motion.div>}</AnimatePresence>
-      <div className="form-footer"><p>{isLoanForm ? 'Outstanding is calculated automatically.' : `Saving to ${destinationLabel}.`}</p><SaveButton state={saveState} label={isLoanForm ? form.submitLabel : `Save to ${destinationLabel}`} /></div>
+      <div className="form-footer"><p>{isLoanForm ? 'Outstanding is calculated automatically.' : `Saving to ${destinationLabel}.`}</p><SaveButton state={saveState} label={editing ? 'Save changes' : isLoanForm ? form.submitLabel : `Save to ${destinationLabel}`} /></div>
     </form>
   </motion.div></AnimatePresence><Toast toast={toast} /></>;
 }
@@ -282,6 +296,7 @@ function Field({ field, value, onChange, values, destination, error, errorId }) 
   const className = `input-field ${field.span === 2 ? 'wide' : ''}`;
   const choiceSelect = field.type === 'choice' && field.options.length > 0;
   if (field.type === 'date-range') return <DateRangeField id={id} access={access} field={field} values={values} onChange={onChange} />;
+  if (field.type === 'choice' && field.chipTone === 'category') return <CategoryChipField access={access} field={field} value={value} onChange={onChange} />;
   if (field.type === 'choice' && field.control === 'chips') return <ChoiceChipField access={access} field={field} value={value} onChange={onChange} />;
   if (field.type === 'tags') return <TagsField field={field} value={value} onChange={onChange} />;
   if (field.type === 'people') return <PeopleField id={id} access={access} field={field} value={value} onChange={onChange} destination={destination} />;
@@ -321,7 +336,13 @@ function LocationField({ field, value, onChange }) {
 }
 
 function ChoiceChipField({ field, access, value, onChange }) { return <div className={`input-field choice-chips-field ${field.span === 2 ? 'wide' : ''}`}><FieldLabel field={field} /><div className="choice-chips" role="radiogroup" aria-label={field.label} aria-required={field.required || undefined}>{field.options.map((option) => <label key={option} className={`choice-chip ${field.chipTone} option-${option.toLowerCase().replaceAll(/[^a-z]+/g, '-')}${value === option ? ' active' : ''}`}><input {...access} className="chip-radio" type="radio" name={field.column} value={option} checked={value === option} onChange={() => onChange(option)} />{value === option && <span className="choice-active-pill" />}<span className="choice-content"><ChoiceIcon field={field.column} option={option} />{option}</span></label>)}</div></div>; }
-const CHOICE_ICONS = { 'Event Type': { Personal: '●', Family: '♡', Social: '◉', Professional: '▣' }, 'Emotional Importance': { Low: '↓', Medium: '−', High: '↑', 'Life-Changing': '✦' }, 'Event Status': { Planned: '◷', Ongoing: '◌', Completed: '✓', Cancelled: '×' } };
+function CategoryChipField({ field, access, value, onChange }) {
+  const [expanded, setExpanded] = useState(false);
+  const frequent = ['Family', 'Travel', 'Birthday', 'Shaguns', 'Gifts'];
+  const visible = expanded ? field.options : field.options.filter((option) => frequent.includes(option) || option === value);
+  return <div className="input-field choice-chips-field"><FieldLabel field={field} /><div className="category-choices"><div className="choice-chips" role="radiogroup" aria-label={field.label} aria-required={field.required || undefined}>{visible.map((option) => <label key={option} className={`choice-chip category${value === option ? ' active' : ''}`}><input {...access} className="chip-radio" type="radio" name={field.column} value={option} checked={value === option} onChange={() => onChange(option)} />{value === option && <span className="choice-active-pill" />}<span className="choice-content"><ChoiceIcon field={field.column} option={option} />{option}</span></label>)}</div><button className="category-more" type="button" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>{expanded ? 'Less' : 'All'}</button></div></div>;
+}
+const CHOICE_ICONS = { 'Event Category': { Family: '⌂', Travel: '✈', Birthday: '🎂', Celebration: '✦', Relationship: '♥', Health: '✚', Education: '🎓', Career: '▣', Finance: '₹', Spiritual: '✧', Personal: '●', Shaguns: '✿', Gifts: '🎁', Other: '⋯' }, 'Event Type': { Personal: '●', Family: '♡', Social: '◉', Professional: '▣' }, 'Emotional Importance': { Low: '↓', Medium: '−', High: '↑', 'Life-Changing': '✦' }, 'Event Status': { Planned: '◷', Ongoing: '◌', Completed: '✓', Cancelled: '×' } };
 function ChoiceIcon({ field, option }) { return <span className="choice-chip-icon" aria-hidden="true">{CHOICE_ICONS[field]?.[option] || '•'}</span>; }
 
 function useCompactCalendar() { const [compact, setCompact] = useState(() => window.innerWidth <= 680); useEffect(() => { const update = () => setCompact(window.innerWidth <= 680); window.addEventListener('resize', update); return () => window.removeEventListener('resize', update); }, []); return compact; }
@@ -332,7 +353,7 @@ function DateRangeField({ id, access, field, values, onChange }) {
   const [open, setOpen] = useState(false);
   const startDate = toLocalDate(values[field.startColumn]); const endDate = toLocalDate(values[field.endColumn]);
   const selectRange = ([start, end]) => { onChange({ [field.startColumn]: toDateValue(start), [field.endColumn]: toDateValue(end) }); if (end) setOpen(false); };
-  return <label htmlFor={id} className="input-field wide range-field"><FieldLabel field={field} /><DatePicker {...access} id={id} selected={startDate} onChange={selectRange} startDate={startDate} endDate={endDate} selectsRange monthsShown={compact ? 1 : 2} open={open} onInputClick={() => setOpen(true)} onClickOutside={() => setOpen(false)} dateFormat="dd/MM/yyyy" placeholderText="Select a start and end date" className="range-picker-input" calendarClassName="sheet-datepicker sheet-range-datepicker" popperClassName="sheet-datepicker-popper" showPopperArrow={false} shouldCloseOnSelect /></label>;
+  return <div className="input-field wide range-field"><label htmlFor={id}><FieldLabel field={field} /></label><DatePicker {...access} id={id} selected={startDate} onChange={selectRange} startDate={startDate} endDate={endDate} selectsRange monthsShown={compact ? 1 : 2} open={open} onInputClick={() => setOpen(true)} onClickOutside={() => setOpen(false)} dateFormat="dd/MM/yyyy" placeholderText="Select a start and end date" className="range-picker-input" calendarClassName="sheet-datepicker sheet-range-datepicker" popperClassName="sheet-datepicker-popper" showPopperArrow={false} shouldCloseOnSelect /></div>;
 }
 
 function TagsField({ field, value, onChange }) { const [draft, setDraft] = useState(''); const tags = value ? value.split(',').map((tag) => tag.trim()).filter(Boolean) : []; const add = () => { const next = draft.trim().replace(/,/g, ''); if (!next || tags.includes(next)) return setDraft(''); onChange([...tags, next].join(', ')); setDraft(''); }; return <label className="input-field wide"><FieldLabel field={field} /><div className="tags-box"><AnimatePresence initial={false}>{tags.map((tag) => <motion.button type="button" className="tag" key={tag} onClick={() => onChange(tags.filter((item) => item !== tag).join(', '))} initial={{ opacity: 0, scale: .8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: .8 }}>{tag}<span>×</span></motion.button>)}</AnimatePresence><input value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Backspace' && !draft && tags.length) onChange(tags.slice(0, -1).join(', ')); if (event.key === 'Enter' || event.key === ',') { event.preventDefault(); add(); } }} onBlur={add} placeholder={field.placeholder} /></div></label>; }

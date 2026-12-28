@@ -11,7 +11,7 @@
     { column: 'Duration (Days)', generated: true },
     { column: 'Location', type: 'text', required: false },
     { column: 'People Attended', type: 'text', required: false },
-    { column: 'Event Type', type: 'choice', required: true, options: ['Personal', 'Family', 'Social', 'Professional'] },
+    { column: 'Event Type', type: 'choice', required: false, options: ['Personal', 'Family', 'Social', 'Professional'] },
     { column: 'Emotional Importance', type: 'choice', required: false, options: ['Low', 'Medium', 'High', 'Life-Changing'] },
     { column: 'Amount Spent (₹)', type: 'currency', required: false },
     { column: 'Event Status', type: 'choice', required: true, options: ['Planned', 'Ongoing', 'Completed', 'Cancelled'] },
@@ -53,10 +53,12 @@ const LOAN_HEADERS = [LOAN_SERIAL_HEADER].concat(LOAN_FIELDS.map((field) => fiel
       if (payload.formId === 'auth-check') return postMessageResponse_({ source: RESPONSE_SOURCE, requestId, success: true });
 
       const values = JSON.parse(payload.values || '{}');
-      if (payload.formId === 'event-register') appendEvent_(values);
-      else if (payload.formId === 'loan-register') appendLoan_(values);
+      let receipt;
+      if (payload.formId === 'event-register') receipt = appendEvent_(values);
+      else if (payload.formId === 'loan-register') receipt = appendLoan_(values);
+      else if (payload.formId === 'saved-entry-undo' || payload.formId === 'saved-entry-edit') receipt = changeSavedEntry_(payload.formId, values, user.email);
       else throw new Error('Unknown form.');
-      return postMessageResponse_({ source: RESPONSE_SOURCE, requestId, success: true });
+      return postMessageResponse_({ source: RESPONSE_SOURCE, requestId, success: true, receipt: receipt });
     } catch (error) {
       console.error(error && error.stack ? error.stack : error);
       return postMessageResponse_({ source: RESPONSE_SOURCE, requestId, success: false, message: error.message || 'Submission could not be saved.' });
@@ -75,7 +77,8 @@ const LOAN_HEADERS = [LOAN_SERIAL_HEADER].concat(LOAN_FIELDS.map((field) => fiel
       const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd MMM yyyy HH:mm:ss');
       const generated = { 'Sr. No.': serial, 'Event ID': `EVT-${String(serial).padStart(5, '0')}`, 'Duration (Days)': duration_(values['Start Date'], values['End Date']), 'Created Date': now };
       const row = headers.map((header) => generated.hasOwnProperty(header) ? generated[header] : normalize_(EVENT_FIELDS.find((field) => field.column === header), values[header]));
-      sheetsAppend_(target.spreadsheetId, sheetName, row);
+      const rowNumber = sheetsAppend_(target.spreadsheetId, sheetName, row);
+      return createReceipt_(target.spreadsheetId, sheetName, rowNumber, 'event-register');
     } finally { lock.releaseLock(); }
   }
 
@@ -91,7 +94,47 @@ const LOAN_HEADERS = [LOAN_SERIAL_HEADER].concat(LOAN_FIELDS.map((field) => fiel
       const outstanding = Number(values['Total Amount']) - Number(values['Amount Paid'] || 0);
     const generated = { [LOAN_SERIAL_HEADER]: serial, Outstanding: outstanding };
       const row = headers.map((header) => generated.hasOwnProperty(header) ? generated[header] : normalize_(LOAN_FIELDS.find((field) => field.column === header), values[header]));
-    sheetsAppend_(spreadsheetId, sheetName, row, LOAN_SERIAL_HEADER);
+    const rowNumber = sheetsAppend_(spreadsheetId, sheetName, row, LOAN_SERIAL_HEADER);
+    return createReceipt_(spreadsheetId, sheetName, rowNumber, 'loan-register');
+    } finally { lock.releaseLock(); }
+  }
+
+  function createReceipt_(spreadsheetId, sheetName, rowNumber, formId) {
+    SpreadsheetApp.flush();
+    const sheet = sheet_(spreadsheetId, sheetName);
+    const token = Utilities.getUuid();
+    const receipt = { spreadsheetId, sheetName, rowNumber, formId, fingerprint: JSON.stringify(sheet.getRange(rowNumber, 1, 1, sheet.getLastColumn()).getDisplayValues()[0]) };
+    CacheService.getScriptCache().put('saved:' + token, JSON.stringify(receipt), 21600);
+    return token;
+  }
+
+  function changeSavedEntry_(action, input) {
+    const token = String(input.receipt || '');
+    const cache = CacheService.getScriptCache();
+    const lock = LockService.getScriptLock(); lock.waitLock(20000);
+    try {
+      const stored = cache.get('saved:' + token);
+      if (!stored) throw new Error('This saved entry can no longer be changed here. Update it in Google Sheets.');
+      const receipt = JSON.parse(stored);
+      const sheet = sheet_(receipt.spreadsheetId, receipt.sheetName);
+      const headers = headers_(receipt.spreadsheetId, receipt.sheetName);
+      const range = sheet.getRange(receipt.rowNumber, 1, 1, headers.length);
+      if (JSON.stringify(range.getDisplayValues()[0]) !== receipt.fingerprint) throw new Error('This row has changed in Google Sheets. Update it there instead.');
+      if (action === 'saved-entry-undo') { range.clearContent(); cache.remove('saved:' + token); return null; }
+      const values = input.values || {};
+      const fields = receipt.formId === 'event-register' ? EVENT_FIELDS : LOAN_FIELDS;
+      if (receipt.formId === 'event-register') { validateEvent_(values); ensureEventHeaders_(headers); }
+      else { validateLoan_(values); ensureLoanHeaders_(headers); }
+      const existing = range.getValues()[0];
+      const row = headers.map((header, index) => {
+        if (header === 'Duration (Days)') return duration_(values['Start Date'], values['End Date']);
+        if (header === 'Outstanding') return Number(values['Total Amount']) - Number(values['Amount Paid'] || 0);
+        const field = fields.find((item) => item.column === header && !item.generated);
+        return field && Object.prototype.hasOwnProperty.call(values, header) ? normalize_(field, values[header]) : existing[index];
+      });
+      range.setValues([row]);
+      cache.remove('saved:' + token);
+      return createReceipt_(receipt.spreadsheetId, receipt.sheetName, receipt.rowNumber, receipt.formId);
     } finally { lock.releaseLock(); }
   }
 
@@ -133,7 +176,7 @@ function nextSerial_(spreadsheetId, sheetName, headers, serialHeader) {
   }
 
   function ensureEventHeaders_(headers) {
-    const expected = ['Sr. No.', 'Event ID'].concat(EVENT_FIELDS.map((field) => field.column), ['Created Date']);
+    const expected = ['Sr. No.', 'Event ID'].concat(EVENT_FIELDS.filter((field) => field.column !== 'Event Type').map((field) => field.column), ['Created Date']);
     const missing = expected.filter((header) => headers.indexOf(header) < 0);
     if (missing.length) throw new Error(`Destination sheet is missing: ${missing.join(', ')}`);
   }
