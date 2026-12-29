@@ -196,7 +196,7 @@ function LoginScreen({ authState, error, buttonRef }) {
   return <main className="login-page"><motion.section className="login-card" aria-labelledby="login-title" initial={reduceMotion ? false : { opacity: 0, y: 14, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: .42, ease: [0.22, 1, 0.36, 1] }}>
     <div className="login-mark">S</div><p className="eyebrow">SHEET MACHINE</p><h1 id="login-title">Welcome back</h1>
     <p>Sign in with your authorized Google account to record events and loans.</p>
-    {waiting ? <div className="auth-progress" role="status"><Spinner /> Verifying your access…</div> : <div ref={buttonRef} className="google-signin" aria-label="Sign in with Google" />}
+    {waiting ? <div key="progress" className="auth-progress" role="status"><Spinner /><span>Verifying your access…</span></div> : <div key="google-button" ref={buttonRef} className="google-signin" aria-label="Sign in with Google" />}
     {error && <div className="error" role="alert">{error}</div>}
   </motion.section></main>;
 }
@@ -287,7 +287,7 @@ function DestinationTabs({ destinations, destination, onChange }) { return <div 
 
 function SaveButton({ state, label }) { return <motion.button className={`save-button ${state}`} disabled={state !== 'idle'} whileTap={state === 'idle' ? { scale: .97 } : undefined} type="submit"><AnimatePresence mode="wait" initial={false}>{state === 'saving' ? <motion.span key="saving" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><Spinner /> Saving…</motion.span> : state === 'success' ? <motion.span key="success" initial={{ opacity: 0, scale: .8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>✓ Saved</motion.span> : <motion.span key="idle" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>{label} <b>→</b></motion.span>}</AnimatePresence></motion.button>; }
 function Spinner() { return <i className="spinner" aria-hidden="true" />; }
-function Toast({ toast }) { return <AnimatePresence>{toast && <motion.div className={`toast ${toast.type}`} role="status" initial={{ opacity: 0, y: 16, scale: .96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: .96 }} transition={{ duration: .22 }}><span>{toast.type === 'success' ? '✓' : '!'}</span>{toast.message}</motion.div>}</AnimatePresence>; }
+function Toast({ toast }) { return <AnimatePresence>{toast && <motion.div className={`toast ${toast.type}`} role={toast.type === 'error' ? 'alert' : 'status'} initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: .2 }}><span aria-hidden="true">{toast.type === 'success' ? '✓' : '!'}</span><span className="toast-message">{toast.message}</span></motion.div>}</AnimatePresence>; }
 function FormSkeleton() { return <div className="skeleton-wrap" aria-label="Loading form"><div className="skeleton heading" /><div className="skeleton subheading" /><div className="panel skeleton-panel"><div className="skeleton tabs" />{Array.from({ length: 8 }, (_, index) => <div key={index} className={`skeleton field field-${index}`} />)}</div></div>; }
 
 function Field({ field, value, onChange, values, destination, error, errorId }) {
